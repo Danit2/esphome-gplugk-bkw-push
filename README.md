@@ -182,7 +182,8 @@ Die ESPHome-Konfiguration ist deshalb auf niedrigen Durchschnittsverbrauch ausge
 - **Auto-Light-Sleep ist nicht aktiviert**, damit der kontinuierliche DLMS-UART-Empfang auf GPIO4 nicht durch abgeschaltete Peripherie gefährdet wird.
 - Die ESPHome-API bündelt Zustandsänderungen mit `batch_delay: 500ms`.
 - 15-Minuten-Diagnosewerte werden ereignisgesteuert beim Zählertelegramm veröffentlicht statt jede Sekunde.
-- `Alter der Zählerdaten` wird nur alle 10 Sekunden aktualisiert; `Datenstatus` alle 5 Sekunden.
+- `Alter der Zählerdaten` wird alle 30 Sekunden aktualisiert. `Datenstatus` wird jede Sekunde geprüft, aber nur bei einer Änderung gesendet.
+- Zählerstände (kWh/kvarh) werden höchstens alle 60 Sekunden gesendet (`energy_update_interval`, siehe Abschnitt 16).
 - Webserver, API, OTA und alle Messwerte bleiben verfügbar.
 
 Espressif beschreibt **Modem-Sleep + DFS** als Möglichkeit zum Stromsparen. Die Original-Referenzmessungen beziehen sich jedoch auf konkrete Testaufbauten, WLAN-DTIM-Einstellungen und zum Teil **160 MHz Maximalfrequenz**. Daraus lässt sich **kein garantierter Verbrauch** für diesen gPlugK mit 80-MHz-Konfiguration und aktivem Webserver ableiten. Entscheidend ist eine Messung am gesamten Board unter realen Empfangs- und WLAN-Bedingungen.
@@ -229,13 +230,16 @@ Du benötigst:
 # 8. Dateien im Repository
 
 ```text
-gplugk-bkw.yaml          Hauptkonfiguration
-secrets.example.yaml     Vorlage für Passwörter und Schlüssel
-README.md                diese Anleitung
-LICENSE                  Lizenz
-.gitignore               schützt unter anderem secrets.yaml
+gplugk-bkw.yaml                  Hauptkonfiguration
+secrets.example.yaml             Vorlage für Passwörter und Schlüssel
+README.md                        diese Anleitung
+LICENSE                          Lizenz
+.gitignore                       schützt unter anderem secrets.yaml
 .gitattributes
+.github/workflows/esphome.yaml   automatische Prüfung (siehe unten)
 ```
+
+Bei jedem Pull Request und jedem Push auf `main` prüft eine GitHub Action mit der aktuellen ESPHome-Version, ob die Konfiguration gültig ist und kompiliert. Dafür erzeugt sie eine Test-`secrets.yaml` aus den Platzhaltern; echte Zugangsdaten werden nie verwendet.
 
 Für die tägliche Verwendung brauchst du hauptsächlich:
 
@@ -275,8 +279,9 @@ wifi_password: "YOUR_WIFI_PASSWORD"
 # Mindestens 8 Zeichen für den Setup-Access-Point.
 fallback_password: "CHANGE_ME_FALLBACK"
 
-# 32 Byte, Base64-kodiert (typischerweise 44 Zeichen).
-api_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+# 32 Byte, Base64-kodiert (44 Zeichen). Eigenen Schlüssel erzeugen,
+# z. B. mit: openssl rand -base64 32
+api_key: "HIER_EIGENEN_API_SCHLUESSEL_EINTRAGEN"
 
 # Lokale Weboberfläche (HTTP Digest).
 web_username: "admin"
@@ -289,7 +294,13 @@ bkw_encryption: "00112233445566778899AABBCCDDEEFF"
 bkw_auth: "FFEEDDCCBBAA99887766554433221100"
 ```
 
-**Wichtig:** Alle Platzhalter ersetzen, insbesondere den `api_key`: `AAAAAAAA...=` ist nur formal gültig, aber **kein sicherer Schlüssel**. Du kannst einen echten API-Key mit dem ESPHome-Schlüsselgenerator erzeugen oder mit der Kommandozeile:
+**Wichtig:** Alle Platzhalter ersetzen, insbesondere den `api_key`. Der Platzhalter ist absichtlich kein gültiger Schlüssel, damit `esphome config` ohne eigenen Schlüssel abbricht. Aktuelle ESPHome-Versionen lehnen auch einen Schlüssel aus lauter `A` (`AAAA…=`) als unsicher ab. Du kannst einen echten API-Key mit dem ESPHome-Schlüsselgenerator erzeugen oder mit der Kommandozeile:
+
+```bash
+openssl rand -base64 32
+```
+
+oder:
 
 ```bash
 python -c "import secrets,base64; print(base64.b64encode(secrets.token_bytes(32)).decode())"
@@ -307,11 +318,13 @@ In der **aktuellen** `gplugk-bkw.yaml` sind beide Schlüssel so eingebunden:
 dlms_meter:
   id: bkw_meter
   uart_id: meter_uart
-  receive_timeout: 3000ms
+  receive_timeout: 100ms
   decryption_key: !secret bkw_encryption  # GPK60
   auth_key: !secret bkw_auth              # GPK61
   skip_crc: false
 ```
+
+`receive_timeout` legt fest, wie lange nach dem letzten empfangenen Byte gewartet wird, bevor `dlms_meter` den Puffer als vollständiges Telegramm auswertet (ESPHome-Standard: 1000 ms).
 
 | Schlüssel in `secrets.yaml` | Verwendung | Format |
 | --- | --- | --- |
@@ -393,7 +406,7 @@ Dadurch werden diese Werte sinnvoll berechnet:
 1. YAML in ESPHome öffnen.
 2. **Install** wählen.
 3. Für die erste Installation **USB** verwenden (Flashen ersetzt die Original-Firmware).
-4. Nach erfolgreicher Erstinstallation können weitere Updates per **verschlüsseltem nativen ESPHome-OTA** erfolgen. Die bereits installierte Firmware muss dafür den Modus unterstützen; bei älteren ESPHome-Firmwares ist ein Migrationsschritt oder USB-Flash nötig.
+4. Nach erfolgreicher Erstinstallation können weitere Updates per **verschlüsseltem nativen ESPHome-OTA** erfolgen. Die bereits installierte Firmware muss dafür den Modus unterstützen; bei älteren ESPHome-Firmwares ist ein Migrationsschritt oder USB-Flash nötig. Der Firmware-Upload über die lokale Weboberfläche ist bewusst abgeschaltet (siehe Abschnitt 22).
 5. Vor dem Flashen mit `esphome config gplugk-bkw.yaml` die Konfiguration auf der eingesetzten ESPHome-Version prüfen.
 
 ## ESPHome CLI
@@ -425,10 +438,10 @@ gplugk-bkw Setup
 ```
 
 5. Mit dem `fallback_password` aus `secrets.yaml` verbinden.
-6. Falls keine Seite automatisch erscheint:
+6. Falls keine Seite automatisch erscheint (die Adresse ohne `/setup` zeigt die normale Weboberfläche, siehe Abschnitt 3):
 
 ```text
-http://192.168.4.1/
+http://192.168.4.1/setup
 ```
 
 7. Im Captive Portal bei Bedarf neue WLAN-Zugangsdaten eintragen. Sie werden im Gerät gespeichert und ändern **nicht automatisch die lokale `secrets.yaml`** auf deinem Rechner bzw. im ESPHome-Add-on. Bei der nächsten Firmwareänderung die Zugangsdaten dort ebenfalls nachführen.
@@ -450,6 +463,22 @@ Falls nicht:
 5. IP-Adresse oder Hostname des gPlugK eingeben
 6. falls verlangt den **Base64-kodierten** API-Schlüssel `api_key` aus `secrets.yaml` eingeben (nicht den GPK60/GPK61). Bei einer schon eingerichteten Installation den bestehenden API-Key beibehalten, sonst verliert Home Assistant die Verbindung.
 
+## Standardmäßig deaktivierte Entitäten
+
+Ein Smart Meter liefert etwa alle 10 Sekunden ein Telegramm. Jeder geänderte Wert erzeugt in Home Assistant einen Eintrag in der Datenbank. Deshalb sind Diagnose- und Zusatzwerte, die selten im Verlauf gebraucht werden, mit `disabled_by_default: true` markiert. Home Assistant legt sie an, aber deaktiviert:
+
+- Blindenergie Plus/Minus Gesamt, Blindleistung Plus/Minus Gesamt
+- Leistungsfaktor L1, L2, L3 (`Leistungsfaktor Gesamt` bleibt aktiv)
+- Netzleistung aus Phasen, Saldierungsabweichung
+- Gleichzeitiger Bezug und Rücklieferung und der zugehörige Status
+- Stromsumme L1 L2 L3, Phasenstrom Spreizung, Scheinleistung Summe U x I
+- Empfangene Datensätze seit Neustart, Letztes Empfangsintervall, Abdeckung 15-Minuten-Mittel
+- Zähleruhr
+
+Bei Bedarf lassen sie sich in Home Assistant unter **Einstellungen → Geräte & Dienste → ESPHome → Gerät** einzeln aktivieren. In der lokalen Weboberfläche sind sie immer sichtbar.
+
+Das gilt nur für **neu** hinzugefügte Geräte. Bei einem schon eingerichteten gPlugK bleiben bestehende Entitäten unverändert aktiv; sie lassen sich dort bei Bedarf von Hand deaktivieren.
+
 ---
 
 # 16. Energy Dashboard
@@ -462,6 +491,16 @@ Energie Rücklieferung Gesamt
 ```
 
 Beide werden in `kWh` mit `total_increasing` bereitgestellt.
+
+## Aktualisierungsrate der Zählerstände
+
+Alle Zählerstände (kWh und kvarh, gesamt und je Phase) werden höchstens einmal pro Minute an Home Assistant gesendet:
+
+```yaml
+energy_update_interval: "60s"
+```
+
+Das Energie-Dashboard rechnet ohnehin in 5-Minuten- und Stundenwerten; eine Minute reicht deshalb vollständig und spart viele Datenbankeinträge, auch bei den Kostensensoren, die Home Assistant für das Energie-Dashboard anlegt. Leistung, Strom und Spannung bleiben im Telegrammtakt. Fallen die Zählerdaten aus, wird `unbekannt` trotzdem sofort gemeldet; nach dem Ausfall erscheint der erste Zählerstand spätestens nach diesem Intervall wieder. Wer jede Änderung sehen möchte, setzt den Wert auf `"0s"`.
 
 ---
 
@@ -654,7 +693,9 @@ web_username: "admin"
 web_password: "MeinWebPasswort"
 ```
 
-Die Weboberfläche verwendet **HTTP Digest** als Anmeldung, nicht HTTPS. Die Anmeldung schützt den Zugriff, **verschlüsselt aber die Messdaten und Firmware-Dateien beim HTTP-Transfer nicht**. Der Webserver sollte deshalb nur in einem vertrauenswürdigen lokalen Netz erreichbar sein, nie direkt aus dem Internet.
+Die Weboberfläche verwendet **HTTP Digest** als Anmeldung, nicht HTTPS. Die Anmeldung schützt den Zugriff, **verschlüsselt aber die Messdaten beim HTTP-Transfer nicht**. Der Webserver sollte deshalb nur in einem vertrauenswürdigen lokalen Netz erreichbar sein, nie direkt aus dem Internet.
+
+Der Firmware-Upload über die Weboberfläche ist mit `ota: false` abgeschaltet. Dieser Weg würde Firmware unverschlüsselt annehmen und das verschlüsselte ESPHome-OTA umgehen. Updates laufen über das ESPHome-Dashboard bzw. die CLI (OTA) oder per USB.
 
 Die Entitäten werden in Gruppen sortiert:
 
@@ -760,6 +801,9 @@ substitutions:
 
   ct_factor: "1.0"
   main_fuse_a: "25"
+
+  # optional, Standard 60 s (siehe Abschnitt 16)
+  energy_update_interval: "60s"
 ```
 
 und in `secrets.yaml`:
