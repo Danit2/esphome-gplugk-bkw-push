@@ -1,0 +1,43 @@
+name: ESPHome
+
+# Prüft bei jedem Pull Request und jedem Push auf main, ob die
+# Konfiguration mit der aktuellen ESPHome-Version gültig ist und kompiliert.
+# "esphome config" prüft nur die YAML; erst "esphome compile" findet Fehler
+# im C++-Code der Lambdas.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Konfiguration prüfen und kompilieren
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: ESPHome installieren
+        run: pip install esphome
+
+      - name: Test-secrets.yaml erzeugen
+        # Platzhalter aus secrets.example.yaml. Nur der API-Schlüssel muss ein
+        # gültiger Schlüssel sein; echte Zugangsdaten werden nie verwendet.
+        run: |
+          cp secrets.example.yaml secrets.yaml
+          KEY="$(openssl rand -base64 32)"
+          sed -i "s|^api_key:.*|api_key: \"${KEY}\"|" secrets.yaml
+
+      - name: Konfiguration prüfen
+        run: esphome config gplugk-bkw.yaml
+
+      - name: Kompilieren
+        run: esphome compile gplugk-bkw.yaml
